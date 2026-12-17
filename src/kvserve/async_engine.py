@@ -79,8 +79,13 @@ class AsyncLLMEngine:
 
     def _loop(self) -> None:
         while self._running:
-            if not self._drain(block=not self.engine.has_work()):
-                break
+            try:
+                if not self._drain(block=not self.engine.has_work()):
+                    break
+            except Exception as e:  # never let a bad command kill the engine thread
+                log.exception("engine command failed")
+                self._fail_all(EngineError(str(e)))
+                continue
             if not self.engine.has_work():
                 continue
             try:
@@ -118,7 +123,10 @@ class AsyncLLMEngine:
             _, key, prompt_ids, params = cmd
             try:
                 seq = self.engine.add_request(prompt_ids, params)
-            except ValueError as e:
+            except Exception as e:
+                if not isinstance(e, ValueError):
+                    log.exception("add_request failed")
+                    e = EngineError(str(e))
                 self._send(key, e)
                 self._streams.pop(key, None)
                 return

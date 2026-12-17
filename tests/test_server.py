@@ -141,3 +141,18 @@ async def test_closing_a_stream_aborts_and_frees_kv(served):
             break
         await asyncio.sleep(0.01)
     assert alloc.num_free_blocks == total
+
+
+async def test_unexpected_error_adding_request_fails_only_that_request(served, monkeypatch):
+    client, aengine = served
+    real_add = aengine.engine.add_request
+
+    def boom(*a, **kw):
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(aengine.engine, "add_request", boom)
+    r = await client.post("/v1/completions", json={"prompt": "hi", "max_tokens": 2})
+    assert r.status_code == 500
+    monkeypatch.setattr(aengine.engine, "add_request", real_add)
+    ok = await client.post("/v1/completions", json={"prompt": "hi", "max_tokens": 2})
+    assert ok.status_code == 200

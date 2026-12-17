@@ -25,6 +25,8 @@ class SamplingParams:
             raise ValueError(f"temperature must be 0 (greedy) or >= {MIN_TEMPERATURE}")
         if not 0 < self.top_p <= 1:  # also rejects NaN
             raise ValueError("top_p must be in (0, 1]")
+        if self.seed is not None and not 0 <= self.seed < 2**63:
+            raise ValueError("seed must be in [0, 2**63)")
 
 
 class SeqStatus(Enum):

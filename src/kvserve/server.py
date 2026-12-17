@@ -14,6 +14,9 @@ from kvserve.async_engine import AsyncLLMEngine, EngineError
 from kvserve.sequence import SamplingParams
 from kvserve.tokenizer import IncrementalDetokenizer, StopStringFilter, Tokenizer
 
+MAX_STOP_STRINGS = 4  # same limit as the OpenAI API
+MAX_STOP_LEN = 256
+
 
 class _Common(BaseModel):
     model: str | None = None
@@ -56,7 +59,8 @@ def create_app(engine: AsyncLLMEngine, tokenizer: Tokenizer, model_name: str) ->
         return _error(400, str(exc.errors()))
 
     async def run(prompt_ids, params, stops) -> AsyncIterator[tuple[str, str | None, int]]:
-        """Yields (text delta, finish_reason or None, completion tokens so far)."""
+        """Yields one (text delta, finish_reason or None, tokens so far) per token. The
+        delta may be empty (half a UTF-8 char, or text held back by a stop string)."""
         detok = IncrementalDetokenizer(tokenizer)
         stop_filter = StopStringFilter(stops)
         n = 0
@@ -71,8 +75,7 @@ def create_app(engine: AsyncLLMEngine, tokenizer: Tokenizer, model_name: str) ->
                 if ev.finish_reason is not None:
                     yield text + stop_filter.flush(), ev.finish_reason, n
                     return
-                if text:
-                    yield text, None, n
+                yield text, None, n
         finally:
             await events.aclose()  # aborts the sequence if we stopped early
 
@@ -86,9 +89,13 @@ def create_app(engine: AsyncLLMEngine, tokenizer: Tokenizer, model_name: str) ->
                 ignore_eos=req.ignore_eos,
             )
             engine.validate(prompt_ids)
+            stops = [req.stop] if isinstance(req.stop, str) else (req.stop or [])
+            if len(stops) > MAX_STOP_STRINGS or any(len(x) > MAX_STOP_LEN for x in stops):
+                raise ValueError(
+                    f"at most {MAX_STOP_STRINGS} stop strings of {MAX_STOP_LEN} chars each"
+                )
         except ValueError as e:
             return _error(400, str(e))
-        stops = [req.stop] if isinstance(req.stop, str) else (req.stop or [])
         rid = f"{'chatcmpl' if chat else 'cmpl'}-{uuid.uuid4().hex}"
         created = int(time.time())
         obj = "chat.completion" if chat else "text_completion"

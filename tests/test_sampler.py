@@ -56,3 +56,9 @@ def test_degenerate_sampling_params_are_rejected(bad):
 def test_sampling_survives_extreme_logits():
     logits = torch.tensor([[1e4, -1e4, 0.0]])
     assert Sampler().sample(logits, [seq(temperature=1e-5, seed=0)]) == [0]
+
+
+@pytest.mark.parametrize("seed", [-1, 2**64, 2**70])
+def test_out_of_range_seed_is_rejected(seed):
+    with pytest.raises(ValueError):
+        SamplingParams(seed=seed)

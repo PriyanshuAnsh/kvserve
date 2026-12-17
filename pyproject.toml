@@ -26,6 +26,7 @@ kvserve = "kvserve.__main__:main"
 dev = [
     "pytest>=8",
     "pytest-asyncio>=0.24",
+    "pytest-timeout>=2.3",
     "ruff>=0.7",
     "transformers>=4.45",
 ]
@@ -50,6 +51,7 @@ explicit = true
 testpaths = ["tests"]
 markers = ["model: needs the real Qwen2.5-0.5B-Instruct weights (~1 GB download)"]
 asyncio_mode = "auto"
+timeout = 300
 asyncio_default_fixture_loop_scope = "function"
 
 [tool.ruff]
