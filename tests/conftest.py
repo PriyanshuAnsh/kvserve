@@ -24,7 +24,25 @@ def tiny_model_dir(tmp_path_factory):
     hf = Qwen2ForCausalLM(Qwen2Config(**TINY_CFG)).eval()
     path = tmp_path_factory.mktemp("tiny-qwen2")
     hf.save_pretrained(path)
+    _train_tiny_tokenizer().save(str(path / "tokenizer.json"))
     return path
+
+
+def _train_tiny_tokenizer():
+    """Byte-level BPE whose vocab fits the tiny model, with Qwen's special tokens."""
+    from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
+
+    tok = Tokenizer(models.BPE())
+    tok.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    tok.decoder = decoders.ByteLevel()
+    trainer = trainers.BpeTrainer(
+        vocab_size=TINY_CFG["vocab_size"],
+        initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
+        special_tokens=["<|endoftext|>", "<|im_start|>", "<|im_end|>"],
+    )
+    text = ["the quick brown fox jumps over the lazy dog", "hello world, how are you?"] * 50
+    tok.train_from_iterator(text, trainer)
+    return tok
 
 
 @pytest.fixture(scope="session")

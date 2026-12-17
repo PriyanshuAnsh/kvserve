@@ -71,3 +71,39 @@ class IncrementalDetokenizer:
         delta = text[len(self._emitted) :]
         self._emitted = text
         return delta
+
+
+class StopStringFilter:
+    """Cuts a text stream at the first stop string, which is never emitted.
+
+    Text that could still turn out to be the start of a stop string is held back
+    until the next delta settles it, so a stop split across tokens is caught.
+    """
+
+    def __init__(self, stops: list[str]):
+        self.stops = [s for s in stops if s]
+        self._hold = max((len(s) for s in self.stops), default=1) - 1
+        self._text = ""
+        self._emitted = 0
+
+    def push(self, delta: str) -> tuple[str, bool]:
+        """Returns (text safe to emit, whether a stop string was hit)."""
+        self._text += delta
+        hits = [
+            i
+            for s in self.stops
+            if (i := self._text.find(s, max(0, self._emitted - self._hold))) >= 0
+        ]
+        if hits:
+            out = self._text[self._emitted : min(hits)]
+            self._emitted = min(hits)
+            return out, True
+        safe = max(self._emitted, len(self._text) - self._hold)
+        out = self._text[self._emitted : safe]
+        self._emitted = safe
+        return out, False
+
+    def flush(self) -> str:
+        out = self._text[self._emitted :]
+        self._emitted = len(self._text)
+        return out

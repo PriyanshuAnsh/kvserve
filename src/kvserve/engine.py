@@ -64,6 +64,14 @@ class LLMEngine:
         self.num_generated = 0
 
     def add_request(self, prompt_ids: list[int], params: SamplingParams) -> Sequence:
+        self.validate_request(prompt_ids)
+        seq = Sequence(next(self._ids), prompt_ids, params)
+        self._seqs[seq.seq_id] = seq
+        self.scheduler.add(seq)
+        return seq
+
+    def validate_request(self, prompt_ids: list[int]) -> None:
+        """Raise ValueError for prompts the engine cannot serve. Reads only config."""
         if not prompt_ids:
             raise ValueError("prompt is empty")
         if len(prompt_ids) >= self.max_model_len:
@@ -73,10 +81,6 @@ class LLMEngine:
         vocab = self.cfg.vocab_size
         if not all(isinstance(t, int) and 0 <= t < vocab for t in prompt_ids):
             raise ValueError(f"prompt token ids must be ints in [0, {vocab})")
-        seq = Sequence(next(self._ids), prompt_ids, params)
-        self._seqs[seq.seq_id] = seq
-        self.scheduler.add(seq)
-        return seq
 
     def abort(self, seq_id: int) -> None:
         seq = self._seqs.pop(seq_id, None)
