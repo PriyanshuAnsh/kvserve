@@ -57,6 +57,13 @@ class LLMEngine:
         else:
             allocator = ContiguousAllocator(kv_tokens // max_model_len, max_model_len)
             self.scheduler = StaticScheduler(allocator, 1 if kind == "naive" else max_num_seqs)
+        if allocator.capacity_tokens < max_model_len:
+            # Rounding to whole blocks can leave less than kv_tokens; a sequence that cannot
+            # fit in an empty pool would wait forever and block the queue behind it.
+            raise ValueError(
+                f"KV cache holds {allocator.capacity_tokens} tokens after rounding to "
+                f"{block_size}-token blocks; max_model_len is {max_model_len}"
+            )
         self.kv = KVPool(cfg, allocator.capacity_tokens, device, dtype)
         self.sampler = Sampler()
         self._ids = itertools.count()

@@ -169,3 +169,16 @@ def test_mps_fp16_greedy_prefix_matches_cpu_fp32(real_model_dir):
         )
         outs[device] = engine.generate(ps, params)
     assert outs["mps"] == outs["cpu"]
+
+
+def test_kv_pool_smaller_than_max_model_len_after_block_rounding_is_rejected(make_engine):
+    # 40 slots round down to 2 blocks of 16 = 32 usable slots, which cannot hold
+    # one 40-token sequence; the engine must refuse to start rather than hang.
+    with pytest.raises(ValueError, match="max_model_len"):
+        make_engine("continuous", kv_tokens=40, max_model_len=40, block_size=16)
+
+
+def test_block_aligned_pool_of_exactly_max_model_len_serves_a_long_prompt(make_engine):
+    engine = make_engine("continuous", kv_tokens=48, max_model_len=48, block_size=16)
+    out = engine.generate([list(range(1, 36))], SamplingParams(max_tokens=20, temperature=0))
+    assert len(out[0]) == 48 - 35
