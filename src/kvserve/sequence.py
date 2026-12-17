@@ -1,8 +1,11 @@
+import math
 import time
 from dataclasses import dataclass
 from enum import Enum, auto
 
 import torch
+
+MIN_TEMPERATURE = 1e-5
 
 
 @dataclass(frozen=True)
@@ -16,9 +19,11 @@ class SamplingParams:
     def __post_init__(self):
         if self.max_tokens < 1:
             raise ValueError("max_tokens must be >= 1")
-        if self.temperature < 0:
-            raise ValueError("temperature must be >= 0")
-        if not 0 < self.top_p <= 1:
+        if not math.isfinite(self.temperature) or self.temperature < 0:
+            raise ValueError("temperature must be a finite number >= 0")
+        if 0 < self.temperature < MIN_TEMPERATURE:
+            raise ValueError(f"temperature must be 0 (greedy) or >= {MIN_TEMPERATURE}")
+        if not 0 < self.top_p <= 1:  # also rejects NaN
             raise ValueError("top_p must be in (0, 1]")
 
 

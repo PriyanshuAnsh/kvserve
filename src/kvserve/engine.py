@@ -70,6 +70,9 @@ class LLMEngine:
             raise ValueError(
                 f"prompt has {len(prompt_ids)} tokens; max_model_len is {self.max_model_len}"
             )
+        vocab = self.cfg.vocab_size
+        if not all(isinstance(t, int) and 0 <= t < vocab for t in prompt_ids):
+            raise ValueError(f"prompt token ids must be ints in [0, {vocab})")
         seq = Sequence(next(self._ids), prompt_ids, params)
         self._seqs[seq.seq_id] = seq
         self.scheduler.add(seq)

@@ -131,3 +131,11 @@ def test_real_greedy_32_tokens_match_hf(real_model_dir):
         temperature=None,
     )
     assert ours == ref[0, len(ids) :].tolist()
+
+
+@pytest.mark.parametrize("bad", [[1, -1, 2], [1, 10**9], [1, 2.5]])
+def test_out_of_vocab_prompt_tokens_are_rejected(make_engine, bad):
+    engine = make_engine()
+    with pytest.raises(ValueError):
+        engine.add_request(bad, GREEDY)
+    assert not engine.has_work()
