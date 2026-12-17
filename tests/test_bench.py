@@ -96,3 +96,43 @@ async def test_client_counts_tokens_from_reported_usage_when_chunks_pack_tokens(
         [res] = await run_benchmark(client, work, rate=math.inf, seed=0)
     assert seen["body"]["stream_options"] == {"include_usage": True}
     assert res.output_tokens == 4
+
+
+def test_parse_metrics_reads_kvserve_and_vllm_names():
+    from kvserve.bench.run import parse_metrics
+
+    kv = "# TYPE kvserve_num_running gauge\nkvserve_num_running 7\nkvserve_kv_cache_usage 0.5\n"
+    assert parse_metrics(kv) == {"num_running": 7.0, "kv_cache_usage": 0.5}
+    vllm = (
+        "# HELP vllm:num_requests_running Number of requests running.\n"
+        'vllm:num_requests_running{engine="0",model_name="m"} 12.0\n'
+        'vllm:kv_cache_usage_perc{engine="0",model_name="m"} 0.25\n'
+        'vllm:num_preemptions_total{engine="0",model_name="m"} 3.0\n'
+        'vllm:num_requests_waiting{engine="0",model_name="m"} 1.0\n'
+    )
+    assert parse_metrics(vllm) == {
+        "num_running": 12.0,
+        "kv_cache_usage": 0.25,
+        "num_preemptions": 3.0,
+        "num_waiting": 1.0,
+    }
+
+
+def test_server_command_template_fills_in_benchmark_settings():
+    from kvserve.bench.run import main_parser, server_command
+
+    args = main_parser().parse_args(
+        [
+            "--out", "x", "--label", "vllm", "--kv-gb", "0.5", "--port", "9000",
+            "--server-cmd", "vllm serve M --port {port} --kv-cache-memory {kv_bytes} "
+            "--max-model-len {max_model_len} --max-num-seqs {max_num_seqs}",
+        ]
+    )  # fmt: skip
+    assert args.engine_list == ["vllm"]
+    assert server_command("vllm", args) == [
+        "vllm", "serve", "M", "--port", "9000", "--kv-cache-memory", str(2**29),
+        "--max-model-len", "1024", "--max-num-seqs", "64",
+    ]  # fmt: skip
+    plain = main_parser().parse_args(["--out", "x", "--engines", "static"])
+    assert plain.engine_list == ["static"]
+    assert server_command("static", plain)[1:5] == ["-m", "kvserve", "serve", "--engine"]

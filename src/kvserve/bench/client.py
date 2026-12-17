@@ -19,7 +19,9 @@ class RequestResult:
     output_tokens: int
 
 
-async def _one(client: httpx.AsyncClient, req: BenchRequest) -> RequestResult:
+async def _one(
+    client: httpx.AsyncClient, req: BenchRequest, model: str | None = None
+) -> RequestResult:
     body = {
         "prompt": req.prompt_ids,
         "max_tokens": req.max_tokens,
@@ -28,6 +30,8 @@ async def _one(client: httpx.AsyncClient, req: BenchRequest) -> RequestResult:
         "stream": True,
         "stream_options": {"include_usage": True},
     }
+    if model is not None:
+        body["model"] = model
     sent = time.perf_counter()
     first = None
     chunks = 0
@@ -51,14 +55,18 @@ async def _one(client: httpx.AsyncClient, req: BenchRequest) -> RequestResult:
 
 
 async def run_benchmark(
-    client: httpx.AsyncClient, work: list[BenchRequest], rate: float, seed: int = 0
+    client: httpx.AsyncClient,
+    work: list[BenchRequest],
+    rate: float,
+    seed: int = 0,
+    model: str | None = None,
 ) -> list[RequestResult]:
     arrivals = poisson_arrivals(len(work), rate, seed)
     t0 = time.perf_counter()
 
     async def scheduled(req: BenchRequest, at: float) -> RequestResult:
         await asyncio.sleep(max(0.0, t0 + at - time.perf_counter()))
-        return await _one(client, req)
+        return await _one(client, req, model)
 
     return list(
         await asyncio.gather(*(scheduled(w, a) for w, a in zip(work, arrivals, strict=True)))
