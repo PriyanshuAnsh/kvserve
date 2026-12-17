@@ -139,3 +139,33 @@ def test_out_of_vocab_prompt_tokens_are_rejected(make_engine, bad):
     with pytest.raises(ValueError):
         engine.add_request(bad, GREEDY)
     assert not engine.has_work()
+
+
+@pytest.mark.model
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs Apple GPU")
+def test_mps_fp16_greedy_prefix_matches_cpu_fp32(real_model_dir):
+    from kvserve.engine import LLMEngine
+    from kvserve.model.weights import load_model
+    from kvserve.tokenizer import Tokenizer
+
+    tok = Tokenizer.from_model_dir(real_model_dir)
+    ps = [
+        tok.encode(tok.apply_chat_template([{"role": "user", "content": q}]))
+        for q in ["Name three planets.", "What is the boiling point of water?", "Say hi."]
+    ]
+    params = SamplingParams(max_tokens=8, temperature=0.0, ignore_eos=True)
+    outs = {}
+    for device, dtype in [("cpu", torch.float32), ("mps", torch.float16)]:
+        model, cfg = load_model(real_model_dir, device, dtype)
+        engine = LLMEngine(
+            model,
+            cfg,
+            kind="continuous",
+            device=device,
+            dtype=dtype,
+            eos_token_ids=set(),
+            kv_tokens=2048,
+            max_model_len=512,
+        )
+        outs[device] = engine.generate(ps, params)
+    assert outs["mps"] == outs["cpu"]

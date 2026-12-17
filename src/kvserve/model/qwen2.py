@@ -110,4 +110,7 @@ class Qwen2Model(nn.Module):
             h = h[meta.logits_idx]
         h = self.norm(h)
         head = self.embed_tokens.weight if self.cfg.tie_word_embeddings else self.lm_head.weight
+        if h.device.type == "mps":
+            # MPS runs a [B, 896] x [151936, 896]^T matmul ~3x faster in vocab chunks.
+            return torch.cat([F.linear(h, w) for w in head.chunk(8)], dim=-1)
         return F.linear(h, head)

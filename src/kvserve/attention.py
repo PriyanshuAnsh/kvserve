@@ -35,8 +35,18 @@ class KVPool:
         ]
 
     def write(self, layer: int, slots: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> None:
-        self.k[layer][slots] = k
-        self.v[layer][slots] = v
+        self.k[layer].index_copy_(0, slots, k)
+        self.v[layer].index_copy_(0, slots, v)
+
+    def gather(self, layer: int, idx: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """K/V at slot indices `idx` [B, L] -> two [B, L, KVH, D] tensors.
+        index_select on a flat index is much faster than advanced indexing on MPS."""
+        flat = idx.reshape(-1)
+        shape = (*idx.shape, *self.k[layer].shape[1:])
+        return (
+            self.k[layer].index_select(0, flat).view(shape),
+            self.v[layer].index_select(0, flat).view(shape),
+        )
 
 
 @dataclass
@@ -105,9 +115,14 @@ def attention(
         start += n
 
     if meta.decode_ctx_idx is not None:
-        qd = q[start:].unsqueeze(2)  # [Bd, H, 1, D]
-        kd = kv.k[layer][meta.decode_ctx_idx].transpose(1, 2).repeat_interleave(groups, dim=1)
-        vd = kv.v[layer][meta.decode_ctx_idx].transpose(1, 2).repeat_interleave(groups, dim=1)
+        # GQA without copying K/V per query head: the `groups` query heads that
+        # share a KV head become `groups` query rows against that one KV head.
+        bd, n_kv, d = q.shape[0] - start, k.shape[1], q.shape[2]
+        qd = q[start:].view(bd, n_kv, groups, d)  # [Bd, KVH, G, D]
+        kd, vd = kv.gather(layer, meta.decode_ctx_idx)  # [Bd, Lmax, KVH, D]
         mask = meta.decode_ctx_mask[:, None, None, :]  # [Bd, 1, 1, Lmax]
-        out[start:] = F.scaled_dot_product_attention(qd, kd, vd, attn_mask=mask).squeeze(2)
+        od = F.scaled_dot_product_attention(
+            qd, kd.transpose(1, 2), vd.transpose(1, 2), attn_mask=mask
+        )
+        out[start:] = od.reshape(bd, n_kv * groups, d)
     return out
