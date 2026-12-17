@@ -40,3 +40,21 @@ def test_real_logits_match_hf(real_model_dir):
     ours = full_logits(model, cfg, ids)
     ref = hf_logits(real_model_dir, ids)
     assert (ours - ref).abs().max().item() <= 1e-4 * max(1.0, ref.abs().max().item())
+
+
+def test_decode_step_matches_full_prefill(tiny_model):
+    """Prefill n tokens, decode token n+1 through the cache: its logits must equal
+    the last-position logits of a single prefill over all n+1 tokens."""
+    model, cfg = tiny_model
+    ids = [5, 9, 300, 77, 12, 6, 401, 2]
+    expected = full_logits(model, cfg, ids)[-1]
+
+    kv = KVPool(cfg, num_slots=32, device="cpu", dtype=torch.float32)
+    slots = list(range(10, 10 + len(ids)))  # non-zero offset: catches slot/position mixups
+    prefill = AttnMetadata.build(prefills=[slots[:-1]], decodes=[], device="cpu")
+    decode = AttnMetadata.build(prefills=[], decodes=[slots], device="cpu")
+    n = len(ids) - 1
+    with torch.no_grad():
+        model(torch.tensor(ids[:-1]), torch.arange(n), prefill, kv)
+        got = model(torch.tensor(ids[-1:]), torch.tensor([n]), decode, kv)[0]
+    assert (got - expected).abs().max().item() <= 1e-4

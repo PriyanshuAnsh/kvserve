@@ -32,3 +32,35 @@ def real_model_dir():
     from kvserve.model.weights import resolve_model
 
     return resolve_model("Qwen/Qwen2.5-0.5B-Instruct")
+
+
+@pytest.fixture(scope="session")
+def tiny_model(tiny_model_dir):
+    from kvserve.model.weights import load_model
+
+    return load_model(tiny_model_dir, device="cpu", dtype=torch.float32)
+
+
+@pytest.fixture
+def make_engine(tiny_model):
+    """Build an engine of any kind over the shared tiny model (CPU fp32)."""
+    from kvserve.engine import LLMEngine
+
+    model, cfg = tiny_model
+
+    def make(kind="continuous", **kw):
+        kw.setdefault("kv_tokens", 4096)
+        kw.setdefault("max_model_len", 256)
+        kw.setdefault("eos_token_ids", set())
+        return LLMEngine(model, cfg, kind=kind, device="cpu", dtype=torch.float32, **kw)
+
+    return make
+
+
+def prompts(n: int, seed: int = 0, lo: int = 3, hi: int = 40) -> list[list[int]]:
+    g = torch.Generator().manual_seed(seed)
+    out = []
+    for _ in range(n):
+        length = int(torch.randint(lo, hi, (1,), generator=g))
+        out.append(torch.randint(0, TINY_CFG["vocab_size"], (length,), generator=g).tolist())
+    return out
