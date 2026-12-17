@@ -22,7 +22,10 @@ class TokenEvent:
 
 
 class EngineError(RuntimeError):
-    pass
+    """Sent to clients when the engine fails; details stay in the server log."""
+
+    def __init__(self, message: str = "internal engine error"):
+        super().__init__(message)
 
 
 class AsyncLLMEngine:
@@ -82,17 +85,17 @@ class AsyncLLMEngine:
             try:
                 if not self._drain(block=not self.engine.has_work()):
                     break
-            except Exception as e:  # never let a bad command kill the engine thread
+            except Exception:  # never let a bad command kill the engine thread
                 log.exception("engine command failed")
-                self._fail_all(EngineError(str(e)))
+                self._fail_all(EngineError())
                 continue
             if not self.engine.has_work():
                 continue
             try:
                 outputs = self.engine.step()
-            except Exception as e:  # keep serving: fail in-flight requests, not the server
+            except Exception:  # keep serving: fail in-flight requests, not the server
                 log.exception("engine step failed")
-                self._fail_all(EngineError(str(e)))
+                self._fail_all(EngineError())
                 continue
             for out in outputs:
                 key = self._seq_to_key.get(out.seq.seq_id)
@@ -126,7 +129,7 @@ class AsyncLLMEngine:
             except Exception as e:
                 if not isinstance(e, ValueError):
                     log.exception("add_request failed")
-                    e = EngineError(str(e))
+                    e = EngineError()
                 self._send(key, e)
                 self._streams.pop(key, None)
                 return

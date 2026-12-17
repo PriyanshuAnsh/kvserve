@@ -148,11 +148,12 @@ async def test_unexpected_error_adding_request_fails_only_that_request(served, m
     real_add = aengine.engine.add_request
 
     def boom(*a, **kw):
-        raise RuntimeError("unexpected")
+        raise RuntimeError("secret internal detail")
 
     monkeypatch.setattr(aengine.engine, "add_request", boom)
     r = await client.post("/v1/completions", json={"prompt": "hi", "max_tokens": 2})
     assert r.status_code == 500
+    assert "secret" not in r.text  # internals are logged, not sent to clients
     monkeypatch.setattr(aengine.engine, "add_request", real_add)
     ok = await client.post("/v1/completions", json={"prompt": "hi", "max_tokens": 2})
     assert ok.status_code == 200
