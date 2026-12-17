@@ -94,8 +94,11 @@ def serve(engine: str, args) -> subprocess.Popen:
         "--max-num-seqs", str(args.max_num_seqs),
         "--port", str(args.port),
     ]  # fmt: skip
-    log = tempfile.NamedTemporaryFile(prefix=f"kvserve-{engine}-", suffix=".log", delete=False)
-    proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT)
+    # The child keeps its own copy of the descriptor, so ours can close right away.
+    with tempfile.NamedTemporaryFile(
+        prefix=f"kvserve-{engine}-", suffix=".log", delete=False
+    ) as log:
+        proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT)
     proc.log_path = log.name
     for _ in range(300):
         try:
