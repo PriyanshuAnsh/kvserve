@@ -136,7 +136,7 @@ batching with batch size 1.
 
 ## Correctness
 
-The test suite (68 test cases) runs in CI on every push and pull request. Parity tests that
+The test suite (71 test cases) runs in CI on every push and pull request. Parity tests that
 need the real model are marked `model` and run in a separate CI step with cached weights.
 
 - **Model parity.**
