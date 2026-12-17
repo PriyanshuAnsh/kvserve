@@ -18,6 +18,10 @@ MAX_STOP_STRINGS = 4  # same limit as the OpenAI API
 MAX_STOP_LEN = 256
 
 
+class StreamOptions(BaseModel):
+    include_usage: bool = False
+
+
 class _Common(BaseModel):
     model: str | None = None
     temperature: float = 1.0
@@ -26,6 +30,7 @@ class _Common(BaseModel):
     stream: bool = False
     seed: int | None = None
     ignore_eos: bool = False  # extension: benchmarks need exact output lengths
+    stream_options: StreamOptions | None = None
 
 
 class CompletionRequest(_Common):
@@ -102,6 +107,13 @@ def create_app(engine: AsyncLLMEngine, tokenizer: Tokenizer, model_name: str) ->
         created = int(time.time())
         obj = "chat.completion" if chat else "text_completion"
 
+        def usage(n: int) -> dict:
+            return {
+                "prompt_tokens": len(prompt_ids),
+                "completion_tokens": n,
+                "total_tokens": len(prompt_ids) + n,
+            }
+
         def choice(text: str, finish: str | None, delta: bool) -> dict:
             if not chat:
                 return {"index": 0, "text": text, "finish_reason": finish}
@@ -115,15 +127,20 @@ def create_app(engine: AsyncLLMEngine, tokenizer: Tokenizer, model_name: str) ->
         if req.stream:
 
             async def sse():
+                head = {
+                    "id": rid,
+                    "object": obj + ".chunk" if chat else obj,
+                    "created": created,
+                    "model": model_name,
+                }
+                n = 0
                 try:
-                    async for text, finish, _ in run(prompt_ids, params, stops):
-                        chunk = {
-                            "id": rid,
-                            "object": obj + ".chunk" if chat else obj,
-                            "created": created,
-                            "model": model_name,
-                            "choices": [choice(text, finish, delta=True)],
-                        }
+                    async for text, finish, count in run(prompt_ids, params, stops):
+                        n = count
+                        chunk = {**head, "choices": [choice(text, finish, delta=True)]}
+                        yield f"data: {json.dumps(chunk)}\n\n"
+                    if req.stream_options and req.stream_options.include_usage:
+                        chunk = {**head, "choices": [], "usage": usage(n)}
                         yield f"data: {json.dumps(chunk)}\n\n"
                 except EngineError as e:
                     yield f"data: {json.dumps({'error': {'message': str(e)}})}\n\n"
@@ -152,11 +169,7 @@ def create_app(engine: AsyncLLMEngine, tokenizer: Tokenizer, model_name: str) ->
             "created": created,
             "model": model_name,
             "choices": [choice("".join(parts), finish, delta=False)],
-            "usage": {
-                "prompt_tokens": len(prompt_ids),
-                "completion_tokens": n,
-                "total_tokens": len(prompt_ids) + n,
-            },
+            "usage": usage(n),
         }
 
     @app.post("/v1/completions")

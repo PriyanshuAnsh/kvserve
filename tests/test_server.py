@@ -214,3 +214,22 @@ async def test_non_streaming_client_disconnect_aborts_and_frees_kv(tiny_model, t
         assert engine.num_generated < 1000  # stopped early, not run to max_tokens
     finally:
         aengine.stop()
+
+
+async def test_streaming_reports_usage_when_asked(served):
+    client, _ = served
+    r = await client.post(
+        "/v1/completions",
+        json={
+            "prompt": [5, 6, 7],
+            "max_tokens": 4,
+            "stream": True,
+            "ignore_eos": True,
+            "stream_options": {"include_usage": True},
+        },
+    )
+    events = [line[6:] for line in r.text.splitlines() if line.startswith("data: ")]
+    assert events[-1] == "[DONE]"
+    last = json.loads(events[-2])
+    assert last["choices"] == []
+    assert last["usage"] == {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7}

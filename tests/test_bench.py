@@ -1,3 +1,4 @@
+import json
 import math
 
 import httpx
@@ -6,7 +7,7 @@ import torch
 
 from kvserve.bench.client import RequestResult, run_benchmark
 from kvserve.bench.metrics import percentile, summarize
-from kvserve.bench.workload import make_workload, poisson_arrivals
+from kvserve.bench.workload import BenchRequest, make_workload, poisson_arrivals
 
 
 def test_workload_is_deterministic_and_clipped():
@@ -73,3 +74,25 @@ async def test_run_benchmark_against_tiny_server(tiny_model, tiny_model_dir):
         aengine.stop()
     assert [r.output_tokens for r in results] == [w.max_tokens for w in work]
     assert all(r.sent <= r.first_token <= r.done for r in results)
+
+
+async def test_client_counts_tokens_from_reported_usage_when_chunks_pack_tokens():
+    # vLLM may put several tokens in one SSE chunk; the final usage chunk is the truth.
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        chunks = [
+            {"choices": [{"index": 0, "text": "ab", "finish_reason": None}]},
+            {"choices": [{"index": 0, "text": "cd", "finish_reason": "length"}]},
+            {"choices": [], "usage": {"prompt_tokens": 3, "completion_tokens": 4}},
+        ]
+        body = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+        return httpx.Response(200, text=body, headers={"content-type": "text/event-stream"})
+
+    work = [BenchRequest(prompt_ids=[1, 2, 3], max_tokens=4)]
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+        [res] = await run_benchmark(client, work, rate=math.inf, seed=0)
+    assert seen["body"]["stream_options"] == {"include_usage": True}
+    assert res.output_tokens == 4

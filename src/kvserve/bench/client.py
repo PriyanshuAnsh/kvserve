@@ -26,10 +26,12 @@ async def _one(client: httpx.AsyncClient, req: BenchRequest) -> RequestResult:
         "temperature": 0.0,
         "ignore_eos": True,
         "stream": True,
+        "stream_options": {"include_usage": True},
     }
     sent = time.perf_counter()
     first = None
-    tokens = 0
+    chunks = 0
+    reported = None
     async with client.stream("POST", "/v1/completions", json=body, timeout=None) as r:
         r.raise_for_status()
         async for line in r.aiter_lines():
@@ -38,8 +40,13 @@ async def _one(client: httpx.AsyncClient, req: BenchRequest) -> RequestResult:
             chunk = json.loads(line[6:])
             if "error" in chunk:
                 raise RuntimeError(chunk["error"])
-            first = first or time.perf_counter()
-            tokens += 1  # the server sends one chunk per generated token
+            if chunk.get("usage"):
+                reported = chunk["usage"]["completion_tokens"]
+            if chunk.get("choices"):
+                first = first or time.perf_counter()
+                chunks += 1
+    # Servers may pack several tokens into one chunk; trust their usage report when given.
+    tokens = reported if reported is not None else chunks
     return RequestResult(sent, first or time.perf_counter(), time.perf_counter(), tokens)
 
 
