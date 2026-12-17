@@ -19,17 +19,23 @@ class RequestResult:
     output_tokens: int
 
 
-async def _one(client: httpx.AsyncClient, req: BenchRequest) -> RequestResult:
+async def _one(
+    client: httpx.AsyncClient, req: BenchRequest, model: str | None = None
+) -> RequestResult:
     body = {
         "prompt": req.prompt_ids,
         "max_tokens": req.max_tokens,
         "temperature": 0.0,
         "ignore_eos": True,
         "stream": True,
+        "stream_options": {"include_usage": True},
     }
+    if model is not None:
+        body["model"] = model
     sent = time.perf_counter()
     first = None
-    tokens = 0
+    chunks = 0
+    reported = None
     async with client.stream("POST", "/v1/completions", json=body, timeout=None) as r:
         r.raise_for_status()
         async for line in r.aiter_lines():
@@ -38,20 +44,29 @@ async def _one(client: httpx.AsyncClient, req: BenchRequest) -> RequestResult:
             chunk = json.loads(line[6:])
             if "error" in chunk:
                 raise RuntimeError(chunk["error"])
-            first = first or time.perf_counter()
-            tokens += 1  # the server sends one chunk per generated token
+            if chunk.get("usage"):
+                reported = chunk["usage"]["completion_tokens"]
+            if chunk.get("choices"):
+                first = first or time.perf_counter()
+                chunks += 1
+    # Servers may pack several tokens into one chunk; trust their usage report when given.
+    tokens = reported if reported is not None else chunks
     return RequestResult(sent, first or time.perf_counter(), time.perf_counter(), tokens)
 
 
 async def run_benchmark(
-    client: httpx.AsyncClient, work: list[BenchRequest], rate: float, seed: int = 0
+    client: httpx.AsyncClient,
+    work: list[BenchRequest],
+    rate: float,
+    seed: int = 0,
+    model: str | None = None,
 ) -> list[RequestResult]:
     arrivals = poisson_arrivals(len(work), rate, seed)
     t0 = time.perf_counter()
 
     async def scheduled(req: BenchRequest, at: float) -> RequestResult:
         await asyncio.sleep(max(0.0, t0 + at - time.perf_counter()))
-        return await _one(client, req)
+        return await _one(client, req, model)
 
     return list(
         await asyncio.gather(*(scheduled(w, a) for w, a in zip(work, arrivals, strict=True)))

@@ -141,9 +141,15 @@ def test_out_of_vocab_prompt_tokens_are_rejected(make_engine, bad):
     assert not engine.has_work()
 
 
+def _gpu_available(device: str) -> bool:
+    return torch.cuda.is_available() if device == "cuda" else torch.backends.mps.is_available()
+
+
 @pytest.mark.model
-@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs Apple GPU")
-def test_mps_fp16_greedy_prefix_matches_cpu_fp32(real_model_dir):
+@pytest.mark.parametrize("gpu", ["mps", "cuda"])
+def test_gpu_fp16_greedy_prefix_matches_cpu_fp32(real_model_dir, gpu):
+    if not _gpu_available(gpu):
+        pytest.skip(f"needs {gpu}")
     from kvserve.engine import LLMEngine
     from kvserve.model.weights import load_model
     from kvserve.tokenizer import Tokenizer
@@ -155,7 +161,7 @@ def test_mps_fp16_greedy_prefix_matches_cpu_fp32(real_model_dir):
     ]
     params = SamplingParams(max_tokens=8, temperature=0.0, ignore_eos=True)
     outs = {}
-    for device, dtype in [("cpu", torch.float32), ("mps", torch.float16)]:
+    for device, dtype in [("cpu", torch.float32), (gpu, torch.float16)]:
         model, cfg = load_model(real_model_dir, device, dtype)
         engine = LLMEngine(
             model,
@@ -168,7 +174,7 @@ def test_mps_fp16_greedy_prefix_matches_cpu_fp32(real_model_dir):
             max_model_len=512,
         )
         outs[device] = engine.generate(ps, params)
-    assert outs["mps"] == outs["cpu"]
+    assert outs[gpu] == outs["cpu"]
 
 
 def test_kv_pool_smaller_than_max_model_len_after_block_rounding_is_rejected(make_engine):

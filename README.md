@@ -36,8 +36,45 @@ The cost is per-token latency under heavy load: with all 64 requests in flight, 
 per output token is 180 ms against static's 66 ms, because the batch is 3× larger and new
 prefills share steps with ongoing decodes. Chunked prefill (see roadmap) targets this.
 
-These are interim numbers from a laptop GPU (MPS). The next stage runs on a rented CUDA GPU
-against vLLM.
+## kvserve vs vLLM (RTX 3090)
+
+The same benchmark on a rented NVIDIA RTX 3090 (24 GB), with
+[vLLM](https://github.com/vllm-project/vllm) 0.35.0 as a reference, all at the same 0.25 GiB KV
+budget. vLLM ran with prefix caching off, since kvserve has none.
+
+![kvserve vs vLLM, equal KV memory](bench/results/rtx3090-equal-kv/summary.png)
+
+| all 128 requests at once | output tok/s | p99 TTFT | median time per token |
+|---|---|---|---|
+| vLLM 0.35.0 | **6,516** | **1.2 s** | **7 ms** |
+| kvserve continuous + paged | 849 | 6.1 s | 41 ms |
+| kvserve static batching | 234 | 50.5 s | 31 ms |
+
+- **Continuous batching still pays off on a GPU:** 3.6× the throughput of static batching.
+  First-token wait stays under 0.1 s up to 8 req/s, while static batching's climbs past 45 s.
+- **vLLM is 7.7× faster under full load.** At light load (2 req/s) throughput is the same,
+  206 vs 218 tok/s, because both keep up with arrivals. But each token takes 29 ms in kvserve
+  against vLLM's 2 ms.
+
+**Where the gap comes from.** A profile of one kvserve decode step for 64 sequences:
+- The step takes **29 ms**, but the GPU is busy for only about **5.5 ms** of it.
+- The rest is Python launching about **1,000 small CUDA kernels one at a time** (attention,
+  norms, projections and RoPE for 24 layers).
+- vLLM captures the decode step as **CUDA graphs**, replaying it with one launch, and uses
+  fused paged-attention kernels. That is roughly the measured gap.
+
+The HTTP layer costs kvserve more on top. Offline, the engine alone ran 64 sequences at about
+2,200 tok/s; through the server it reached 650–850.
+
+With 16 GiB of KV and up to 256 concurrent sequences
+([chart](bench/results/rtx3090-full-gpu/summary.png),
+[table](bench/results/rtx3090-full-gpu/summary.md)), vLLM reaches 9,924 tok/s against kvserve's
+1,414.
+
+**Caveat on the 16 GiB runs:** the benchmark client used `httpx`'s default limit of 100
+connections, so both servers saw at most about 100 requests in flight. The high-load points of
+that chart understate both engines. The 0.25 GiB runs above are unaffected, because the
+servers' own 64-sequence cap was the limit there.
 
 ## Quickstart
 
@@ -46,6 +83,14 @@ Requires [uv](https://docs.astral.sh/uv/) and Python 3.13.
 ```bash
 uv sync
 uv run kvserve serve            # downloads the model (~1 GB) on first run; listens on :8000
+```
+
+On a Linux machine with an NVIDIA GPU, install the CUDA build of PyTorch instead. The default
+Linux install is CPU-only, which keeps CI downloads small.
+
+```bash
+uv venv && uv pip install --no-sources --torch-backend=auto -e .
+.venv/bin/kvserve serve
 ```
 
 ```bash
@@ -136,13 +181,14 @@ batching with batch size 1.
 
 ## Correctness
 
-The test suite (71 test cases) runs in CI on every push and pull request. Parity tests that
+The test suite (76 test cases) runs in CI on every push and pull request. Parity tests that
 need the real model are marked `model` and run in a separate CI step with cached weights.
 
 - **Model parity.**
   - A tiny random Qwen2 model matches Hugging Face `transformers` logits to 1e-4.
   - The real Qwen2.5-0.5B on CPU fp32 matches HF logits exactly.
   - Greedy generation of 32 tokens matches HF `generate()` token for token.
+  - On a GPU (CUDA or Apple MPS) in fp16, greedy output matches CPU fp32 token for token.
 - **Cache path.** Decoding one token through the paged cache gives the same logits as a full
   prefill, including when the cache slots are scattered.
 - **Batching invariance.** Greedy outputs are identical for all three engines, for a sequence
@@ -188,14 +234,26 @@ uv run python -m kvserve.bench.run --out bench/results/my-machine --rates 0.5,1,
 uv run python -m kvserve.bench.plot bench/results/my-machine
 ```
 
+Any OpenAI-compatible server can run the same workload. `--server-cmd` takes a command
+template, filled in with the run's port and KV budget. This is how the vLLM numbers were made:
+
+```bash
+uv run python -m kvserve.bench.run --out bench/results/my-machine --label vllm --server-cmd \
+  "vllm serve Qwen/Qwen2.5-0.5B-Instruct --port {port} --kv-cache-memory-bytes {kv_bytes} \
+   --max-model-len {max_model_len} --max-num-seqs {max_num_seqs} --no-enable-prefix-caching"
+```
+
+Token counts come from the usage report each server sends at the end of a stream
+(`stream_options.include_usage`), since vLLM may pack several tokens into one chunk.
+
 ## Limitations
 
-- **Laptop numbers.** The results above come from an M1 with MPS. Absolute numbers are not
-  comparable to datacenter GPUs; the ratios between engines are the point.
+- **Not production-fast.** vLLM is 7.7× faster on the same GPU. kvserve's value is in showing
+  how the design works, with measurements, not in raw speed.
 - **Attention in PyTorch.** Decode attention gathers context with `index_select` and runs a
   padded batch. A fused paged-attention kernel would avoid materializing the gathered K/V.
-- **Python per-step overhead.** Building the schedule and metadata in Python costs a few ms
-  per step. That matters at small batch sizes.
+- **Kernel-launch bound.** Each decode step launches about 1,000 kernels from Python. On the
+  3090 the GPU sits idle for about 80% of a step.
 - **Prefill interference.** A long prompt's prefill shares a step with every running decode,
   which raises TPOT for in-flight requests (visible at high load in the plot).
 - **One model.** Only the Qwen2 architecture is implemented, single device, no tensor
@@ -203,7 +261,8 @@ uv run python -m kvserve.bench.plot bench/results/my-machine
 
 ## Roadmap
 
-- CUDA benchmarks on a rented GPU, side by side with vLLM on the same workload.
+- CUDA graphs for the decode step, the measured bottleneck against vLLM.
+- Raise the benchmark client's connection limit and rerun the 16 GiB comparison.
 - A Triton paged-attention decode kernel.
 - Prefix caching. Block refcounts and `fork` are already in place.
 - Chunked prefill, to bound per-step prefill work and protect TPOT.

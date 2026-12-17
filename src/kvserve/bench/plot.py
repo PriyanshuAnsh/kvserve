@@ -10,11 +10,13 @@ from pathlib import Path
 
 import numpy as np
 
-# Fixed colour per engine (validated categorical slots 1-3), never by rank.
+# Fixed colour per engine (validated categorical slots 1-3), never by rank. vLLM is the
+# reference system, so it is a neutral dashed line rather than a fourth hue.
 STYLE = {
-    "continuous": ("#257de0", "continuous batching + paged KV"),
-    "static": ("#f47230", "static batching"),
-    "naive": ("#00b894", "naive (one at a time)"),
+    "continuous": ("#257de0", "continuous batching + paged KV", "-"),
+    "static": ("#f47230", "static batching", "-"),
+    "naive": ("#00b894", "naive (one at a time)", "-"),
+    "vllm": ("#4d4d4d", "vLLM (reference)", "--"),
 }
 TEXT, MUTED, GRID = "#191919", "#666666", "#e6e6e6"
 
@@ -88,7 +90,7 @@ def plot(data: dict[str, dict], out: Path) -> None:
     for i, (ax, (key, scale, title, logy)) in enumerate(zip(axes.flat, panels, strict=True)):
         ends = []
         for engine, result in data.items():
-            color, _ = STYLE[engine]
+            color, _, ls = STYLE[engine]
             rates, mean, lo, hi = by_rate(result["runs"], key)
             x = np.arange(len(rates))
             ax.errorbar(
@@ -97,6 +99,7 @@ def plot(data: dict[str, dict], out: Path) -> None:
                 yerr=[(mean - lo) * scale, (hi - mean) * scale],
                 color=color,
                 lw=2,
+                ls=ls,
                 marker="o",
                 ms=8,
                 mec="white",
@@ -124,7 +127,9 @@ def plot(data: dict[str, dict], out: Path) -> None:
             ax.spines[side].set_color(GRID)
 
     handles = [
-        plt.Line2D([], [], color=STYLE[e][0], lw=2, marker="o", ms=8, mec="white", mew=2)
+        plt.Line2D(
+            [], [], color=STYLE[e][0], ls=STYLE[e][2], lw=2, marker="o", ms=8, mec="white", mew=2
+        )
         for e in data
     ]
     fig.legend(
