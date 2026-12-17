@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from kvserve.async_engine import AsyncLLMEngine, EngineError
@@ -79,7 +79,9 @@ def create_app(engine: AsyncLLMEngine, tokenizer: Tokenizer, model_name: str) ->
         finally:
             await events.aclose()  # aborts the sequence if we stopped early
 
-    async def respond(req: _Common, prompt_ids: list[int], max_tokens: int, chat: bool):
+    async def respond(
+        req: _Common, prompt_ids: list[int], max_tokens: int, chat: bool, http: Request
+    ):
         try:
             params = SamplingParams(
                 max_tokens=max_tokens,
@@ -129,14 +131,21 @@ def create_app(engine: AsyncLLMEngine, tokenizer: Tokenizer, model_name: str) ->
 
             return StreamingResponse(sse(), media_type="text/event-stream")
 
+        # Starlette cancels a streaming response when the client leaves, but not a plain
+        # one: check between tokens so an abandoned request stops holding KV and compute.
         parts: list[str] = []
         finish, n = None, 0
+        tokens = run(prompt_ids, params, stops)
         try:
-            async for text, reason, count in run(prompt_ids, params, stops):
+            async for text, reason, count in tokens:
                 parts.append(text)
                 finish, n = reason, count
+                if reason is None and await http.is_disconnected():
+                    return Response(status_code=499)  # nobody will read it
         except EngineError as e:
             return _error(500, str(e))
+        finally:
+            await tokens.aclose()  # aborts the sequence if it is still running
         return {
             "id": rid,
             "object": obj,
@@ -151,19 +160,19 @@ def create_app(engine: AsyncLLMEngine, tokenizer: Tokenizer, model_name: str) ->
         }
 
     @app.post("/v1/completions")
-    async def completions(req: CompletionRequest):
+    async def completions(req: CompletionRequest, http: Request):
         ids = tokenizer.encode(req.prompt) if isinstance(req.prompt, str) else req.prompt
-        return await respond(req, ids, req.max_tokens, chat=False)
+        return await respond(req, ids, req.max_tokens, chat=False, http=http)
 
     @app.post("/v1/chat/completions")
-    async def chat_completions(req: ChatRequest):
+    async def chat_completions(req: ChatRequest, http: Request):
         ids = tokenizer.encode(
             tokenizer.apply_chat_template([m.model_dump() for m in req.messages])
         )
         max_tokens = (
             req.max_tokens if req.max_tokens is not None else max(1, max_model_len - len(ids))
         )
-        return await respond(req, ids, max_tokens, chat=True)
+        return await respond(req, ids, max_tokens, chat=True, http=http)
 
     @app.get("/health")
     async def health():

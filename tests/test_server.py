@@ -157,3 +157,60 @@ async def test_unexpected_error_adding_request_fails_only_that_request(served, m
     monkeypatch.setattr(aengine.engine, "add_request", real_add)
     ok = await client.post("/v1/completions", json={"prompt": "hi", "max_tokens": 2})
     assert ok.status_code == 200
+
+
+async def test_non_streaming_client_disconnect_aborts_and_frees_kv(tiny_model, tiny_model_dir):
+    model, cfg = tiny_model
+    tok = Tokenizer.from_model_dir(tiny_model_dir)
+    engine = LLMEngine(
+        model,
+        cfg,
+        kind="continuous",
+        device="cpu",
+        dtype=torch.float32,
+        eos_token_ids=tok.eos_token_ids,
+        kv_tokens=2048,
+        max_model_len=1024,
+    )
+    aengine = AsyncLLMEngine(engine)
+    aengine.start()
+    app = create_app(aengine, tok, model_name="tiny")
+    body = json.dumps({"prompt": [5, 6, 7], "max_tokens": 1000, "ignore_eos": True}).encode()
+    sent_body = False
+
+    async def receive():
+        nonlocal sent_body
+        if not sent_body:
+            sent_body = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        return {"type": "http.disconnect"}  # the client is gone once the body is sent
+
+    async def send(message):
+        pass
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/v1/completions",
+        "raw_path": b"/v1/completions",
+        "query_string": b"",
+        "root_path": "",
+        "headers": [(b"content-type", b"application/json"), (b"host", b"t")],
+        "client": ("127.0.0.1", 1),
+        "server": ("t", 80),
+    }
+    try:
+        await asyncio.wait_for(app(scope, receive, send), timeout=60)
+        alloc = engine.scheduler.allocator
+        for _ in range(200):
+            if not engine.has_work():
+                break
+            await asyncio.sleep(0.01)
+        assert not engine.has_work()
+        assert alloc.num_free_blocks == alloc.num_blocks
+        assert engine.num_generated < 1000  # stopped early, not run to max_tokens
+    finally:
+        aengine.stop()
