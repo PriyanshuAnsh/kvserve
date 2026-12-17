@@ -11,6 +11,7 @@ import math
 import platform
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -93,7 +94,9 @@ def serve(engine: str, args) -> subprocess.Popen:
         "--max-num-seqs", str(args.max_num_seqs),
         "--port", str(args.port),
     ]  # fmt: skip
-    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    log = tempfile.NamedTemporaryFile(prefix=f"kvserve-{engine}-", suffix=".log", delete=False)
+    proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT)
+    proc.log_path = log.name
     for _ in range(300):
         try:
             if httpx.get(f"http://127.0.0.1:{args.port}/health").status_code == 200:
@@ -129,6 +132,10 @@ def main(argv: list[str] | None = None) -> None:
         proc = serve(engine, args)
         try:
             runs = asyncio.run(sweep(f"http://127.0.0.1:{args.port}", args))
+        except Exception:
+            print(f"server log ({proc.log_path}):", flush=True)
+            print("".join(Path(proc.log_path).read_text().splitlines(True)[-40:]), flush=True)
+            raise
         finally:
             proc.terminate()
             proc.wait()
